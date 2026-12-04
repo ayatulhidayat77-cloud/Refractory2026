@@ -720,6 +720,112 @@ function doGet(e) {
         return 'Rp ' + n.toLocaleString('id-ID');
       }
 
+      const ID_MONTHS = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+
+      function formatTanggalIndo(isoStr) {
+        const val = String(isoStr || '').trim();
+        const m = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return val || '-';
+        const mo = parseInt(m[2], 10);
+        const day = parseInt(m[3], 10);
+        if (mo < 1 || mo > 12) return val;
+        return `${day} ${ID_MONTHS[mo - 1]} ${m[1]}`;
+      }
+
+      function normalizeExcelDate(rawVal) {
+        if (rawVal == null || rawVal === '') return '';
+        // 1. JS Date object
+        if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+          const y = rawVal.getFullYear();
+          const m = String(rawVal.getMonth() + 1).padStart(2, '0');
+          const d = String(rawVal.getDate()).padStart(2, '0');
+          return `${y}-${m}-${d}`;
+        }
+        // 2. Excel numeric serial date (e.g. 32275 -> 1988-05-12)
+        if (typeof rawVal === 'number' && rawVal > 1000 && rawVal < 100000) {
+          const utcDays = Math.floor(rawVal - 25569);
+          const dt = new Date(utcDays * 86400 * 1000);
+          if (!isNaN(dt.getTime())) {
+            const y = dt.getUTCFullYear();
+            const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+            const d = String(dt.getUTCDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+          }
+        }
+        const str = String(rawVal).trim();
+        if (!str) return '';
+        // Pure numeric string representing Excel serial
+        if (/^\d{4,6}(\.\d+)?$/.test(str)) {
+          const num = parseFloat(str);
+          if (num > 1000 && num < 100000) return normalizeExcelDate(num);
+        }
+        // 3. ISO YYYY-MM-DD or YYYY/MM/DD
+        let m = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+        if (m) {
+          return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+        }
+        // 4. DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY (also 2-digit year)
+        m = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+        if (m) {
+          let day = parseInt(m[1], 10);
+          let mon = parseInt(m[2], 10);
+          let yr = parseInt(m[3], 10);
+          if (yr < 100) yr += yr >= 35 ? 1900 : 2000;
+          if (mon > 12 && day <= 12) { const tmp = day; day = mon; mon = tmp; }
+          if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31) {
+            return `${yr}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          }
+        }
+        // 5. Text month (Indonesian / English): e.g. "12 Mei 1988", "23 Agt 1991", "May 12, 1988"
+        const monthMap = {
+          jan: 1, januari: 1, january: 1,
+          feb: 2, peb: 2, februari: 2, february: 2,
+          mar: 3, maret: 3, march: 3,
+          apr: 4, april: 4,
+          mei: 5, may: 5,
+          jun: 6, juni: 6, june: 6,
+          jul: 7, juli: 7, july: 7,
+          agu: 8, agt: 8, agustus: 8, aug: 8, august: 8,
+          sep: 9, sept: 9, september: 9,
+          okt: 10, oktober: 10, oct: 10, october: 10,
+          nov: 11, nop: 11, november: 11,
+          des: 12, desember: 12, dec: 12, december: 12
+        };
+        const lower = str.toLowerCase().replace(/,/g, ' ');
+        m = lower.match(/(\d{1,2})\s+([a-z]+)\s+(\d{2,4})/);
+        if (m && monthMap[m[2]]) {
+          let yr = parseInt(m[3], 10);
+          if (yr < 100) yr += yr >= 35 ? 1900 : 2000;
+          return `${yr}-${String(monthMap[m[2]]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+        }
+        m = lower.match(/([a-z]+)\s+(\d{1,2})\s+(\d{2,4})/);
+        if (m && monthMap[m[1]]) {
+          let yr = parseInt(m[3], 10);
+          if (yr < 100) yr += yr >= 35 ? 1900 : 2000;
+          return `${yr}-${String(monthMap[m[1]]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+        }
+        // 6. Native Date.parse fallback
+        const parsed = new Date(str);
+        if (!isNaN(parsed.getTime()) && parsed.getFullYear() > 1900) {
+          return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+        }
+        return '';
+      }
+
+      function parseTtlCombined(rawTtl) {
+        const str = String(rawTtl || '').trim();
+        if (!str) return { place: '', date: '' };
+        const parts = str.split(',');
+        if (parts.length >= 2) {
+          return {
+            place: parts[0].trim(),
+            date: normalizeExcelDate(parts.slice(1).join(',').trim())
+          };
+        }
+        const dt = normalizeExcelDate(str);
+        return dt ? { place: '', date: dt } : { place: str, date: '' };
+      }
+
       function getInitials(name) {
         const parts = String(name || 'PK').trim().split(/\s+/);
         return ((parts[0] || 'P')[0] + (parts[1] ? parts[1][0] : (parts[0][1] || ''))).toUpperCase();
@@ -1127,17 +1233,44 @@ function doGet(e) {
             }
             let addedCount = 0;
             let updatedCount = 0;
+            let detectedDates = 0;
             jsonRows.forEach(row => {
               const norm = {};
+              const rawNorm = {};
               Object.keys(row).forEach(k => {
-                norm[k.toLowerCase().replace(/[^a-z0-9]/g, '')] = String(row[k] == null ? '' : row[k]).trim();
+                const key = k.toLowerCase().replace(/[^a-z0-9]/g, '');
+                rawNorm[key] = row[k];
+                norm[key] = String(row[k] == null ? '' : row[k]).trim();
               });
               const name = norm.namalengkap || norm.nama || norm.name || '';
               if (!name) return;
               const nik = norm.nikktp || norm.nik || '';
+
+              // Auto-detect birthPlace & birthDate (supports separate columns or combined TTL column + Excel serial dates)
+              const rawBirthDate = rawNorm.tanggallahir !== undefined ? rawNorm.tanggallahir
+                : (rawNorm.tgllahir !== undefined ? rawNorm.tgllahir
+                : (rawNorm.birthdate !== undefined ? rawNorm.birthdate : rawNorm.dob));
+              let parsedBirthDate = normalizeExcelDate(rawBirthDate);
+              let parsedBirthPlace = norm.tempatlahir || norm.kotalahir || norm.birthplace || '';
+
+              const rawTtl = norm.ttl || norm.tempattanggallahir || norm.tempattgllahir || '';
+              if (rawTtl && (!parsedBirthDate || !parsedBirthPlace)) {
+                const ttlRes = parseTtlCombined(rawTtl);
+                if (!parsedBirthPlace && ttlRes.place) parsedBirthPlace = ttlRes.place;
+                if (!parsedBirthDate && ttlRes.date) parsedBirthDate = ttlRes.date;
+              }
+              if (parsedBirthDate) detectedDates++;
+
+              const rawStartDate = rawNorm.tanggalmulai !== undefined ? rawNorm.tanggalmulai
+                : (rawNorm.tglmulai !== undefined ? rawNorm.tglmulai : rawNorm.tglmulaikerja);
+              const parsedStartDate = normalizeExcelDate(rawStartDate);
+
               const existing = nik ? appState.employees.find(e => e.nik === nik) : null;
               if (existing) {
                 existing.name = name;
+                if (parsedBirthPlace) existing.birthPlace = parsedBirthPlace;
+                if (parsedBirthDate) existing.birthDate = parsedBirthDate;
+                if (parsedStartDate) existing.startDate = parsedStartDate;
                 if (norm.jabatan || norm.jabatankeahlian) existing.role = norm.jabatan || norm.jabatankeahlian;
                 if (norm.notelepon || norm.nohp || norm.telepon) existing.phone = norm.notelepon || norm.nohp || norm.telepon;
                 if (norm.alamat || norm.alamatdomisili) existing.address = norm.alamat || norm.alamatdomisili;
@@ -1151,14 +1284,14 @@ function doGet(e) {
                   id: newId,
                   nik: nik,
                   name: name,
-                  birthPlace: norm.tempatlahir || 'Karawang',
-                  birthDate: norm.tanggallahir || '1995-01-01',
+                  birthPlace: parsedBirthPlace || 'Karawang',
+                  birthDate: parsedBirthDate || '1995-01-01',
                   gender: (norm.jeniskelamin || 'L').toUpperCase().startsWith('P') ? 'P' : 'L',
                   role: norm.jabatan || norm.jabatankeahlian || 'Helper Refractory',
                   phone: norm.notelepon || norm.nohp || norm.telepon || '-',
                   address: norm.alamat || norm.alamatdomisili || '-',
                   project: norm.proyek || norm.namaproyek || appState.settings.projectName,
-                  startDate: norm.tanggalmulai || norm.tglmulai || TODAY_ISO,
+                  startDate: parsedStartDate || TODAY_ISO,
                   salary: Number(String(norm.upahbulanan || norm.upah || norm.gaji || '4500000').replace(/\D/g, '')) || 4500000,
                   bpjsNumber: norm.nokpjbpjs || norm.nokpj || '',
                   bpjsStatus: norm.statusbpjsjakon || norm.statusbpjs || 'Proses Pengajuan',
@@ -1175,7 +1308,7 @@ function doGet(e) {
             });
             saveState();
             render();
-            showToast(`Import selesai: ${addedCount} pekerja baru (akun otomatis dibuat) & ${updatedCount} diperbarui.`, 'success');
+            showToast(`Import selesai: ${addedCount} pekerja baru, ${updatedCount} diperbarui (${detectedDates} tanggal lahir terdeteksi otomatis).`, 'success');
           } catch (err) {
             showToast('Gagal membaca file Excel. Pastikan format .xlsx/.csv valid.', 'error');
           }
@@ -1690,6 +1823,7 @@ function doGet(e) {
                   <div class="font-extrabold text-base text-slate-900 leading-tight">${escapeHtml(emp.name)}</div>
                   <div class="inline-block mt-1 px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[11px] font-bold">${escapeHtml(emp.role)}</div>
                   <div class="mt-2 space-y-1 text-[11px] text-slate-600">
+                    <div class="flex items-start gap-1.5"><strong class="text-slate-800 shrink-0">TTL:</strong> <span class="leading-snug">${escapeHtml(emp.birthPlace || '-')}, ${escapeHtml(formatTanggalIndo(emp.birthDate))}</span></div>
                     <div class="flex items-center gap-1.5"><strong class="text-slate-800">Telp:</strong> <span class="truncate">${escapeHtml(emp.phone)}</span></div>
                     <div class="flex items-start gap-1.5"><strong class="text-slate-800 shrink-0">Almt:</strong> <span class="line-clamp-2 leading-snug">${escapeHtml(emp.address)}</span></div>
                   </div>
@@ -1878,8 +2012,14 @@ function doGet(e) {
                   <option value="Belum Terdaftar" ${uiState.bpjsFilter === 'Belum Terdaftar' ? 'selected' : ''}>Belum Terdaftar</option>
                 </select>
               </div>
-              <div class="flex gap-2">
+              <div class="flex flex-wrap gap-2">
                 <button type="button" id="emp-download-template-btn" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Template .xlsx</button>
+                <button type="button" id="emp-print-all-btn" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5">
+                  <i data-lucide="printer" class="w-3.5 h-3.5"></i> Cetak Database
+                </button>
+                <button type="button" id="emp-delete-all-btn" class="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete All
+                </button>
               </div>
             </div>
 
@@ -2013,9 +2153,19 @@ function doGet(e) {
       function renderAdminAccounts() {
         return `
           <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div class="p-5 border-b border-slate-200">
-              <h2 class="text-lg font-bold text-slate-900">Akun Login Pekerja (Dibuat Otomatis)</h2>
-              <p class="text-xs text-slate-500 mt-0.5">Setiap pekerja baru yang ditambahkan manual atau diimpor dari Excel otomatis mendapatkan username, password, dan URL website profil unik.</p>
+            <div class="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 class="text-lg font-bold text-slate-900">Akun Login Pekerja (Dibuat Otomatis)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">Setiap pekerja baru yang ditambahkan manual atau diimpor dari Excel otomatis mendapatkan username, password, dan URL website profil unik.</p>
+              </div>
+              <div class="flex flex-wrap gap-2 shrink-0">
+                <button type="button" id="acc-print-all-btn" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5">
+                  <i data-lucide="printer" class="w-3.5 h-3.5"></i> Cetak Akun
+                </button>
+                <button type="button" id="acc-delete-all-btn" class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete All
+                </button>
+              </div>
             </div>
             <div class="overflow-x-auto">
               <table class="w-full text-left text-xs sm:text-sm">
@@ -2772,6 +2922,125 @@ function doGet(e) {
         triggerPrintHtml(html);
       }
 
+      function printEmployeesList() {
+        if (!appState.employees.length) {
+          showToast('Tidak ada data pekerja untuk dicetak.', 'error');
+          return;
+        }
+        const html = `
+          <div style="font-family:Inter,Arial,sans-serif;color:#0f172a;">
+            <div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;display:flex;justify-content:space-between;">
+              <div>
+                <div style="font-size:16px;font-weight:800;">${escapeHtml(appState.settings.companyName)}</div>
+                <div style="font-size:12px;font-weight:600;">DATABASE PEKERJA REFRACTORY (${appState.employees.length} PERSONIL)</div>
+              </div>
+              <div style="text-align:right;font-size:11px;">
+                <div>Proyek: <strong>${escapeHtml(appState.settings.projectName)}</strong></div>
+                <div>Tanggal Cetak: ${TODAY_ISO}</div>
+              </div>
+            </div>
+            <table style="width:100%;border-collapse:collapse;font-size:9.5px;">
+              <thead>
+                <tr style="background:#f1f5f9;">
+                  <th style="border:1px solid #94a3b8;padding:4px;">No</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">ID</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">NIK KTP</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">Nama Lengkap</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">Tempat, Tgl Lahir</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">Jabatan</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">No. Telepon</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">Alamat</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">BPJS Jakon</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${appState.employees.map((e, i) => `
+                  <tr>
+                    <td style="border:1px solid #94a3b8;padding:4px;text-align:center;">${i + 1}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;font-family:monospace;">${escapeHtml(e.id)}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;font-family:monospace;">${escapeHtml(e.nik || '-')}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;font-weight:600;">${escapeHtml(e.name)}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;">${escapeHtml(e.birthPlace || '-')}, ${escapeHtml(formatTanggalIndo(e.birthDate))}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;">${escapeHtml(e.role)}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;">${escapeHtml(e.phone)}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;">${escapeHtml(e.address)}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;">${escapeHtml(e.bpjsStatus)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+        triggerPrintHtml(html);
+      }
+
+      function printWorkerAccountsList() {
+        if (!appState.employees.length) {
+          showToast('Tidak ada akun pekerja untuk dicetak.', 'error');
+          return;
+        }
+        const html = `
+          <div style="font-family:Inter,Arial,sans-serif;color:#0f172a;">
+            <div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;display:flex;justify-content:space-between;">
+              <div>
+                <div style="font-size:16px;font-weight:800;">${escapeHtml(appState.settings.companyName)}</div>
+                <div style="font-size:12px;font-weight:600;">DAFTAR AKUN LOGIN PEKERJA &amp; LINK PROFIL (${appState.employees.length} AKUN)</div>
+              </div>
+              <div style="text-align:right;font-size:11px;">
+                <div>Tanggal Cetak: ${TODAY_ISO}</div>
+              </div>
+            </div>
+            <table style="width:100%;border-collapse:collapse;font-size:10px;">
+              <thead>
+                <tr style="background:#f1f5f9;">
+                  <th style="border:1px solid #94a3b8;padding:5px;">No</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">ID Pekerja</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">Nama Lengkap</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">Jabatan</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">Username</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">Password</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">Link Profil Pekerja</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${appState.employees.map((e, i) => `
+                  <tr>
+                    <td style="border:1px solid #94a3b8;padding:5px;text-align:center;">${i + 1}</td>
+                    <td style="border:1px solid #94a3b8;padding:5px;font-family:monospace;">${escapeHtml(e.id)}</td>
+                    <td style="border:1px solid #94a3b8;padding:5px;font-weight:600;">${escapeHtml(e.name)}</td>
+                    <td style="border:1px solid #94a3b8;padding:5px;">${escapeHtml(e.role)}</td>
+                    <td style="border:1px solid #94a3b8;padding:5px;font-family:monospace;">${escapeHtml(e.username)}</td>
+                    <td style="border:1px solid #94a3b8;padding:5px;font-family:monospace;font-weight:700;">${escapeHtml(e.password)}</td>
+                    <td style="border:1px solid #94a3b8;padding:5px;font-family:monospace;font-size:9px;">${escapeHtml(getWorkerProfileUrl(e.id))}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+        triggerPrintHtml(html);
+      }
+
+      function confirmDeleteAllWorkers() {
+        if (!appState.employees.length) {
+          showToast('Database pekerja sudah kosong.', 'info');
+          return;
+        }
+        openConfirmModal(
+          'Hapus Semua Data Pekerja & Akun?',
+          `Seluruh ${appState.employees.length} data pekerja beserta akun login otomatisnya akan dihapus permanen dari database.`,
+          () => {
+            appState.employees = [];
+            uiState.selectedCardIds.clear();
+            saveState();
+            addSyncLog('Database', 'Seluruh data pekerja & akun telah dihapus (Delete All).', true);
+            render();
+            showToast('Semua data pekerja dan akun berhasil dihapus.', 'info');
+          },
+          'Ya, Hapus Semua'
+        );
+      }
+
       // ============================
       // MAIN RENDER & EVENT BINDING
       // ============================
@@ -2946,6 +3215,10 @@ function doGet(e) {
             const rSel = document.getElementById('emp-role-filter');
             const bSel = document.getElementById('emp-bpjs-filter');
             const tplBtn = document.getElementById('emp-download-template-btn');
+            const prEmpBtn = document.getElementById('emp-print-all-btn');
+            const delAllEmpBtn = document.getElementById('emp-delete-all-btn');
+            if (prEmpBtn) prEmpBtn.addEventListener('click', printEmployeesList);
+            if (delAllEmpBtn) delAllEmpBtn.addEventListener('click', confirmDeleteAllWorkers);
             if (sInp) sInp.addEventListener('input', (e) => {
               uiState.searchQuery = e.target.value;
               render();
@@ -2995,6 +3268,10 @@ function doGet(e) {
           }
 
           if (uiState.adminTab === 'accounts') {
+            const prAccBtn = document.getElementById('acc-print-all-btn');
+            const delAllAccBtn = document.getElementById('acc-delete-all-btn');
+            if (prAccBtn) prAccBtn.addEventListener('click', printWorkerAccountsList);
+            if (delAllAccBtn) delAllAccBtn.addEventListener('click', confirmDeleteAllWorkers);
             document.querySelectorAll('[data-copy-creds]').forEach(btn => {
               btn.addEventListener('click', () => {
                 const emp = appState.employees.find(x => x.id === btn.getAttribute('data-copy-creds'));
