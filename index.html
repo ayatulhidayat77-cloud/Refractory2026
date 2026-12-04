@@ -130,7 +130,7 @@
           <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
           <span id="footer-company-text">PT Refractory Karya Mandiri — Sistem Manajemen Pekerja, BPJS Jakon &amp; ID Card</span>
         </div>
-        <div class="text-slate-500">Data tersimpan lokal di browser • Ekspor/Impor Excel (.xlsx) siap pakai</div>
+        <div class="text-slate-500">Database IndexedDB • Integrasi Drive D / Perangkat • Sinkronisasi Google Cloud</div>
       </div>
     </footer>
   </div>
@@ -156,7 +156,13 @@
         projectLocation: 'Kawasan Industri Karawang & Cikampek, Jawa Barat',
         nppBpjs: 'NPP-JK-2026-08421',
         hotline: '0812-2400-8890',
-        baseUrl: ''
+        baseUrl: '',
+        drivePathLabel: 'D:\\RefraCrew_Data\\refracrew_database.json',
+        autoSyncDevice: false,
+        googleEmail: '',
+        googleScriptUrl: '',
+        cloudFileName: 'RefraCrew_Cloud_DB.json',
+        autoSyncCloud: false
       };
 
       const DEFAULT_EMPLOYEES = [
@@ -333,7 +339,352 @@
         verifyInput: ''
       };
 
-      function saveState() {
+      const IDB_NAME = 'RefraCrewDB';
+      const IDB_VERSION = 1;
+      const storageState = {
+        idbReady: false,
+        idbLastSaved: null,
+        idbByteSize: 0,
+        deviceDirHandle: null,
+        deviceFolderName: '',
+        deviceLastSync: null,
+        cloudLastSync: null,
+        cloudStatus: 'Belum terhubung',
+        syncLogs: []
+      };
+
+      function addSyncLog(source, message, ok) {
+        storageState.syncLogs.unshift({
+          time: new Date().toLocaleTimeString('id-ID'),
+          source: source,
+          message: message,
+          ok: ok !== false
+        });
+        if (storageState.syncLogs.length > 15) storageState.syncLogs.length = 15;
+      }
+
+      function openRefraIdb() {
+        return new Promise((resolve, reject) => {
+          if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB tidak didukung'));
+          try {
+            const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+            req.onupgradeneeded = (ev) => {
+              const db = ev.target.result;
+              if (!db.objectStoreNames.contains('employees')) db.createObjectStore('employees', { keyPath: 'id' });
+              if (!db.objectStoreNames.contains('attendance')) db.createObjectStore('attendance', { keyPath: 'id' });
+              if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('Gagal membuka IndexedDB'));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+
+      async function saveToIndexedDb() {
+        try {
+          const db = await openRefraIdb();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(['employees', 'attendance', 'meta'], 'readwrite');
+            const empStore = tx.objectStore('employees');
+            const attStore = tx.objectStore('attendance');
+            const metaStore = tx.objectStore('meta');
+            empStore.clear();
+            appState.employees.forEach(e => empStore.put(e));
+            attStore.clear();
+            appState.attendance.forEach(a => attStore.put(a));
+            metaStore.put({ key: 'settings', value: appState.settings });
+            metaStore.put({ key: 'session', value: appState.session });
+            metaStore.put({ key: 'updatedAt', value: new Date().toISOString() });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+          db.close();
+          storageState.idbReady = true;
+          storageState.idbLastSaved = new Date().toLocaleTimeString('id-ID');
+          storageState.idbByteSize = new Blob([JSON.stringify({
+            settings: appState.settings,
+            employees: appState.employees,
+            attendance: appState.attendance
+          })]).size;
+        } catch (e) {
+          storageState.idbReady = false;
+        }
+      }
+
+      async function hydrateFromIndexedDb() {
+        try {
+          const db = await openRefraIdb();
+          const result = await new Promise((resolve, reject) => {
+            const tx = db.transaction(['employees', 'attendance', 'meta'], 'readonly');
+            const empReq = tx.objectStore('employees').getAll();
+            const attReq = tx.objectStore('attendance').getAll();
+            const setReq = tx.objectStore('meta').get('settings');
+            const sesReq = tx.objectStore('meta').get('session');
+            tx.oncomplete = () => resolve({
+              employees: empReq.result || [],
+              attendance: attReq.result || [],
+              settings: setReq.result ? setReq.result.value : null,
+              session: sesReq.result ? sesReq.result.value : null
+            });
+            tx.onerror = () => reject(tx.error);
+          });
+          db.close();
+          storageState.idbReady = true;
+          if (result.employees.length > 0) {
+            appState.employees = result.employees;
+            appState.attendance = result.attendance;
+            if (result.settings) appState.settings = Object.assign({}, DEFAULT_SETTINGS, result.settings);
+            if (result.session !== null) appState.session = result.session;
+            uiState.selectedCardIds = new Set(appState.employees.map(e => e.id));
+            storageState.idbByteSize = new Blob([JSON.stringify(result)]).size;
+            storageState.idbLastSaved = 'Dimuat dari IndexedDB';
+            addSyncLog('IndexedDB', `Database lokal dimuat (${appState.employees.length} pekerja, ${appState.attendance.length} absensi).`, true);
+            syncFromHash();
+            render();
+          } else {
+            await saveToIndexedDb();
+            addSyncLog('IndexedDB', 'Inisialisasi awal IndexedDB selesai.', true);
+          }
+        } catch (e) {
+          storageState.idbReady = false;
+          addSyncLog('IndexedDB', 'Berjalan dalam mode fallback memori/localStorage.', false);
+        }
+      }
+
+      function buildDatabaseSnapshot() {
+        return {
+          app: 'RefraCrew',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          settings: appState.settings,
+          employees: appState.employees,
+          attendance: appState.attendance
+        };
+      }
+
+      function applyDatabaseSnapshot(snap, sourceLabel) {
+        if (!snap || !Array.isArray(snap.employees)) {
+          showToast('Format file database JSON tidak valid.', 'error');
+          return false;
+        }
+        appState.employees = snap.employees;
+        appState.attendance = Array.isArray(snap.attendance) ? snap.attendance : [];
+        if (snap.settings) appState.settings = Object.assign({}, DEFAULT_SETTINGS, snap.settings);
+        uiState.selectedCardIds = new Set(appState.employees.map(e => e.id));
+        saveState(true);
+        addSyncLog(sourceLabel, `Berhasil memuat ${appState.employees.length} pekerja & ${appState.attendance.length} absensi.`, true);
+        render();
+        showToast(`Database berhasil dipulihkan dari ${sourceLabel}.`, 'success');
+        return true;
+      }
+
+      async function pickDeviceFolderForDriveD() {
+        if (typeof window.showDirectoryPicker !== 'function') {
+          showToast('Browser/pratinjau membatasi akses folder langsung. Gunakan tombol Simpan/Muat File JSON di bawah.', 'info');
+          addSyncLog('Drive D / Perangkat', 'showDirectoryPicker tidak tersedia; gunakan backup/restore JSON.', false);
+          return;
+        }
+        try {
+          const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+          storageState.deviceDirHandle = handle;
+          storageState.deviceFolderName = handle.name || 'Drive D / Folder Terpilih';
+          addSyncLog('Drive D / Perangkat', `Folder perangkat terhubung: ${storageState.deviceFolderName}`, true);
+          showToast(`Folder perangkat terhubung: ${storageState.deviceFolderName}`, 'success');
+          await saveToDeviceFolder(false);
+          render();
+        } catch (err) {
+          if (err && err.name !== 'AbortError') {
+            showToast('Tidak dapat mengakses folder secara langsung di mode ini. Gunakan Backup JSON ke Drive D.', 'info');
+          }
+        }
+      }
+
+      async function saveToDeviceFolder(silent) {
+        if (!storageState.deviceDirHandle) {
+          if (!silent) exportJsonBackup();
+          return;
+        }
+        try {
+          const fileHandle = await storageState.deviceDirHandle.getFileHandle('refracrew_database.json', { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(JSON.stringify(buildDatabaseSnapshot(), null, 2));
+          await writable.close();
+          storageState.deviceLastSync = new Date().toLocaleTimeString('id-ID');
+          addSyncLog('Drive D / Perangkat', `Tersimpan ke ${storageState.deviceFolderName}/refracrew_database.json`, true);
+          if (!silent) showToast(`Database tersimpan ke folder ${storageState.deviceFolderName}.`, 'success');
+        } catch (err) {
+          addSyncLog('Drive D / Perangkat', 'Gagal menulis ke folder perangkat.', false);
+          if (!silent) showToast('Gagal menulis otomatis. Gunakan tombol Unduh File JSON ke Drive D.', 'error');
+        }
+      }
+
+      async function loadFromDeviceFolder() {
+        if (!storageState.deviceDirHandle) {
+          showToast('Hubungkan folder Drive D terlebih dahulu atau gunakan Muat File JSON.', 'info');
+          return;
+        }
+        try {
+          const fileHandle = await storageState.deviceDirHandle.getFileHandle('refracrew_database.json');
+          const file = await fileHandle.getFile();
+          const text = await file.text();
+          applyDatabaseSnapshot(JSON.parse(text), 'Drive D (' + storageState.deviceFolderName + ')');
+        } catch (err) {
+          showToast('File refracrew_database.json belum ditemukan di folder tersebut.', 'error');
+        }
+      }
+
+      function exportJsonBackup() {
+        const blob = new Blob([JSON.stringify(buildDatabaseSnapshot(), null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `RefraCrew_DriveD_Backup_${TODAY_ISO}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        storageState.deviceLastSync = new Date().toLocaleTimeString('id-ID');
+        addSyncLog('Drive D / Perangkat', 'Backup database JSON diunduh ke penyimpanan perangkat.', true);
+        showToast('File backup database (.json) diunduh. Simpan di Drive D Anda.', 'success');
+        if (uiState.view === 'admin' && uiState.adminTab === 'storage') render();
+      }
+
+      function importJsonBackupFile(file) {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            applyDatabaseSnapshot(JSON.parse(ev.target.result), 'File Perangkat (' + file.name + ')');
+          } catch (e) {
+            showToast('Gagal membaca file backup JSON.', 'error');
+          }
+        };
+        reader.readAsText(file);
+      }
+
+      async function pushToGoogleCloud(silent) {
+        const url = (appState.settings.googleScriptUrl || '').trim();
+        if (!url || !url.startsWith('https://')) {
+          if (!silent) showToast('Masukkan URL Google Apps Script (https://script.google.com/.../exec) terlebih dahulu.', 'error');
+          return;
+        }
+        try {
+          storageState.cloudStatus = 'Menyinkronkan...';
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'save',
+              email: appState.settings.googleEmail || '',
+              fileName: appState.settings.cloudFileName || 'RefraCrew_Cloud_DB.json',
+              payload: buildDatabaseSnapshot()
+            })
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          storageState.cloudLastSync = new Date().toLocaleTimeString('id-ID');
+          storageState.cloudStatus = 'Tersinkron ke Google Drive';
+          addSyncLog('Google Cloud', `Push berhasil (${appState.employees.length} pekerja) ke ${appState.settings.googleEmail || 'Akun Google'}.`, true);
+          if (!silent) {
+            showToast('Database berhasil diunggah ke Google Cloud (Google Drive).', 'success');
+            render();
+          }
+        } catch (err) {
+          storageState.cloudStatus = 'Gagal terhubung (periksa URL/izin Web App)';
+          addSyncLog('Google Cloud', 'Gagal push ke endpoint Google Apps Script.', false);
+          if (!silent) {
+            showToast('Gagal mengirim ke Google Cloud. Pastikan URL Web App aktif (akses: Anyone).', 'error');
+            render();
+          }
+        }
+      }
+
+      async function pullFromGoogleCloud() {
+        const url = (appState.settings.googleScriptUrl || '').trim();
+        if (!url || !url.startsWith('https://')) {
+          showToast('Masukkan URL Google Apps Script (https://script.google.com/.../exec) terlebih dahulu.', 'error');
+          return;
+        }
+        try {
+          storageState.cloudStatus = 'Mengambil data...';
+          const sep = url.includes('?') ? '&' : '?';
+          const res = await fetch(url + sep + 'action=load&fileName=' + encodeURIComponent(appState.settings.cloudFileName || 'RefraCrew_Cloud_DB.json'));
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          const snap = data && data.payload ? data.payload : data;
+          if (applyDatabaseSnapshot(snap, 'Google Cloud')) {
+            storageState.cloudLastSync = new Date().toLocaleTimeString('id-ID');
+            storageState.cloudStatus = 'Tersinkron dari Google Drive';
+            render();
+          }
+        } catch (err) {
+          storageState.cloudStatus = 'Gagal memuat dari Google Cloud';
+          addSyncLog('Google Cloud', 'Gagal pull data dari Google Apps Script.', false);
+          showToast('Gagal mengambil data dari Google Cloud. Periksa URL & deployment Apps Script.', 'error');
+          render();
+        }
+      }
+
+      function openAppsScriptGuideModal() {
+        const scriptCode = `function doPost(e) {
+  var body = JSON.parse(e.postData.contents);
+  var fileName = body.fileName || 'RefraCrew_Cloud_DB.json';
+  var files = DriveApp.getFilesByName(fileName);
+  var content = JSON.stringify(body.payload);
+  if (files.hasNext()) {
+    files.next().setContent(content);
+  } else {
+    DriveApp.createFile(fileName, content, MimeType.PLAIN_TEXT);
+  }
+  return ContentService.createTextOutput(JSON.stringify({ ok: true }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doGet(e) {
+  var fileName = (e.parameter && e.parameter.fileName) || 'RefraCrew_Cloud_DB.json';
+  var files = DriveApp.getFilesByName(fileName);
+  if (!files.hasNext()) {
+    return ContentService.createTextOutput(JSON.stringify({ error: 'Not found' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  var content = files.next().getBlob().getDataAsString();
+  return ContentService.createTextOutput(content)
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
+        const root = document.getElementById('modal-root');
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4" id="gas-backdrop">
+            <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden">
+              <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                  <h3 class="font-bold text-base">Panduan Sinkronisasi Google Drive (Apps Script)</h3>
+                  <p class="text-[11px] text-slate-400">Gratis &amp; tersimpan langsung di Google Drive Akun Google Anda sendiri.</p>
+                </div>
+                <button type="button" id="gas-close-btn" class="text-slate-400 hover:text-white text-lg font-bold">✕</button>
+              </div>
+              <div class="p-6 space-y-4 max-h-[75vh] overflow-y-auto text-xs text-slate-700">
+                <ol class="list-decimal pl-5 space-y-1.5">
+                  <li>Buka <strong>script.google.com</strong> dengan Akun Google Anda lalu buat <strong>New Project</strong>.</li>
+                  <li>Tempel kode di bawah ini ke editor, klik <strong>Deploy → New Deployment → Web App</strong>.</li>
+                  <li>Atur <em>Execute as: Me</em> dan <em>Who has access: Anyone</em>, lalu salin URL <code>/exec</code> ke kolom URL Web App di halaman Database &amp; Cloud.</li>
+                </ol>
+                <pre id="gas-code-pre" class="bg-slate-950 text-emerald-300 p-4 rounded-xl overflow-x-auto text-[11px] font-mono leading-relaxed">${escapeHtml(scriptCode)}</pre>
+                <div class="flex justify-end gap-2">
+                  <button type="button" id="gas-copy-btn" class="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold">Salin Kode Script</button>
+                  <button type="button" id="gas-done-btn" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Tutup</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+        document.getElementById('gas-close-btn').addEventListener('click', closeModal);
+        document.getElementById('gas-done-btn').addEventListener('click', closeModal);
+        document.getElementById('gas-backdrop').addEventListener('click', (e) => { if (e.target.id === 'gas-backdrop') closeModal(); });
+        document.getElementById('gas-copy-btn').addEventListener('click', () => copyToClipboard(scriptCode));
+      }
+
+      function saveState(skipAutoSync) {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify({
             settings: appState.settings,
@@ -343,6 +694,15 @@
           }));
         } catch (e) {
           // Ignore storage quota errors in sandboxed frames
+        }
+        saveToIndexedDb();
+        if (!skipAutoSync) {
+          if (appState.settings.autoSyncDevice && storageState.deviceDirHandle) {
+            saveToDeviceFolder(true);
+          }
+          if (appState.settings.autoSyncCloud && appState.settings.googleScriptUrl) {
+            pushToGoogleCloud(true);
+          }
         }
       }
 
@@ -1368,6 +1728,7 @@
           { id: 'accounts', label: 'Akun Pekerja', icon: 'key-round' },
           { id: 'attendance', label: 'Absensi & Blangko', icon: 'clipboard-check' },
           { id: 'idcards', label: 'ID Card Massal', icon: 'id-card' },
+          { id: 'storage', label: 'Database & Cloud', icon: 'database' },
           { id: 'settings', label: 'Pengaturan', icon: 'settings' }
         ];
 
@@ -1378,6 +1739,7 @@
         else if (uiState.adminTab === 'accounts') tabContent = renderAdminAccounts();
         else if (uiState.adminTab === 'attendance') tabContent = renderAdminAttendance();
         else if (uiState.adminTab === 'idcards') tabContent = renderAdminIdCards();
+        else if (uiState.adminTab === 'storage') tabContent = renderAdminStorage();
         else if (uiState.adminTab === 'settings') tabContent = renderAdminSettings();
 
         return `
@@ -1956,6 +2318,140 @@
             <!-- Preview Grid -->
             <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 justify-items-center">
               ${selectedEmps.length ? selectedEmps.map(e => buildIdCardHtml(e, 'qr-mass-' + e.id)).join('') : '<div class="col-span-full py-12 text-sm text-slate-500">Pilih minimal 1 pekerja di atas untuk menampilkan preview ID Card.</div>'}
+            </div>
+          </div>
+        `;
+      }
+
+      function renderAdminStorage() {
+        const kbSize = (storageState.idbByteSize / 1024).toFixed(1);
+        return `
+          <div class="space-y-6">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <!-- Card 1: IndexedDB -->
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between">
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-3">
+                    <div class="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                      <i data-lucide="database" class="w-5 h-5"></i>
+                    </div>
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${storageState.idbReady ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">
+                      ${storageState.idbReady ? 'IndexedDB Aktif' : 'Mode Fallback'}
+                    </span>
+                  </div>
+                  <h3 class="font-bold text-slate-900">1. Database IndexedDB</h3>
+                  <p class="text-xs text-slate-500 mt-1">Database lokal berkapasitas besar di browser untuk menyimpan data pekerja, pas foto, absensi, dan pengaturan secara otomatis.</p>
+                  <div class="mt-4 space-y-1.5 text-xs bg-slate-50 rounded-xl p-3 border border-slate-200/80">
+                    <div class="flex justify-between"><span class="text-slate-500">Nama DB:</span><strong class="font-mono text-slate-800">${IDB_NAME} (v${IDB_VERSION})</strong></div>
+                    <div class="flex justify-between"><span class="text-slate-500">Total Record:</span><strong class="text-slate-800">${appState.employees.length} Pekerja • ${appState.attendance.length} Absensi</strong></div>
+                    <div class="flex justify-between"><span class="text-slate-500">Ukuran Data:</span><strong class="text-slate-800">${kbSize} KB</strong></div>
+                    <div class="flex justify-between"><span class="text-slate-500">Simpan Terakhir:</span><strong class="text-slate-800">${escapeHtml(storageState.idbLastSaved || 'Otomatis')}</strong></div>
+                  </div>
+                </div>
+                <div class="mt-4 flex gap-2">
+                  <button type="button" id="idb-force-save-btn" class="flex-1 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">Sinkronkan IndexedDB</button>
+                </div>
+              </div>
+
+              <!-- Card 2: Drive D & Penyimpanan Perangkat -->
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between">
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-3">
+                    <div class="w-10 h-10 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center">
+                      <i data-lucide="hard-drive" class="w-5 h-5"></i>
+                    </div>
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${storageState.deviceDirHandle ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}">
+                      ${storageState.deviceDirHandle ? 'Folder Terhubung' : 'Siap Dihubungkan'}
+                    </span>
+                  </div>
+                  <h3 class="font-bold text-slate-900">2. Drive D &amp; Penyimpanan Perangkat</h3>
+                  <p class="text-xs text-slate-500 mt-1">Hubungkan langsung ke folder di <strong>Drive D:</strong> (Desktop Chrome/Edge) atau gunakan backup/restore file JSON perangkat.</p>
+                  <div class="mt-3 space-y-2">
+                    <div>
+                      <label class="block text-[11px] font-semibold text-slate-600 mb-1">Label Lokasi Target Drive D</label>
+                      <input type="text" id="storage-drived-label" value="${escapeHtml(appState.settings.drivePathLabel || '')}" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
+                    </div>
+                    <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input type="checkbox" id="storage-autosync-device" ${appState.settings.autoSyncDevice ? 'checked' : ''} class="rounded border-slate-300 text-orange-600" />
+                      <span>Auto-simpan ke folder Drive D setiap ada perubahan</span>
+                    </label>
+                    <div class="text-[11px] text-slate-500">Folder aktif: <strong class="text-slate-800">${escapeHtml(storageState.deviceFolderName || 'Belum dipilih')}</strong>${storageState.deviceLastSync ? ' • Terakhir: ' + escapeHtml(storageState.deviceLastSync) : ''}</div>
+                  </div>
+                </div>
+                <div class="mt-4 space-y-2">
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="drived-pick-folder-btn" class="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">Pilih Folder Drive D</button>
+                    <button type="button" id="drived-save-now-btn" class="py-2 px-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold">Simpan Sekarang</button>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="drived-load-folder-btn" class="py-1.5 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Muat dari Folder</button>
+                    <label class="py-1.5 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold text-center cursor-pointer">
+                      Pulihkan JSON
+                      <input type="file" id="device-json-import-input" accept=".json" class="hidden" />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card 3: Sinkronisasi Cloud Akun Google -->
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between">
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-3">
+                    <div class="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center">
+                      <i data-lucide="cloud" class="w-5 h-5"></i>
+                    </div>
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${storageState.cloudLastSync ? 'bg-emerald-100 text-emerald-700' : 'bg-sky-50 text-sky-700'}">
+                      ${escapeHtml(storageState.cloudStatus)}
+                    </span>
+                  </div>
+                  <h3 class="font-bold text-slate-900">3. Cloud Sinkronisasi Akun Google</h3>
+                  <p class="text-xs text-slate-500 mt-1">Sinkronkan database ke Google Drive pribadi Anda melalui Google Apps Script Web App.</p>
+                  <div class="mt-3 space-y-2">
+                    <div>
+                      <label class="block text-[11px] font-semibold text-slate-600 mb-1">Email Akun Google</label>
+                      <input type="email" id="cloud-google-email" value="${escapeHtml(appState.settings.googleEmail || '')}" placeholder="namaanda@gmail.com" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+                    </div>
+                    <div>
+                      <label class="block text-[11px] font-semibold text-slate-600 mb-1">URL Google Apps Script (/exec)</label>
+                      <input type="url" id="cloud-script-url" value="${escapeHtml(appState.settings.googleScriptUrl || '')}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
+                    </div>
+                    <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input type="checkbox" id="storage-autosync-cloud" ${appState.settings.autoSyncCloud ? 'checked' : ''} class="rounded border-slate-300 text-sky-600" />
+                      <span>Auto-sync ke Google Cloud saat data diubah</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="mt-4 space-y-2">
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="cloud-push-btn" class="py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold">Push ke Google</button>
+                    <button type="button" id="cloud-pull-btn" class="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Pull dari Google</button>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="cloud-save-config-btn" class="py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">Simpan Config</button>
+                    <button type="button" id="cloud-script-guide-btn" class="py-1.5 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Kode Apps Script</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sync Activity Log -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="font-bold text-slate-900 text-sm">Log Aktivitas Database &amp; Sinkronisasi</h3>
+                <button type="button" id="storage-backup-json-btn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Unduh Backup .JSON</button>
+              </div>
+              <div class="space-y-1.5 max-h-48 overflow-y-auto text-xs">
+                ${storageState.syncLogs.length ? storageState.syncLogs.map(l => `
+                  <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="w-2 h-2 rounded-full shrink-0 ${l.ok ? 'bg-emerald-500' : 'bg-amber-500'}"></span>
+                      <strong class="text-slate-800 shrink-0">[${escapeHtml(l.source)}]</strong>
+                      <span class="text-slate-600 truncate">${escapeHtml(l.message)}</span>
+                    </div>
+                    <span class="text-[11px] font-mono text-slate-400 shrink-0">${escapeHtml(l.time)}</span>
+                  </div>
+                `).join('') : '<div class="text-slate-400 py-3 text-center">Belum ada aktivitas sinkronisasi.</div>'}
+              </div>
             </div>
           </div>
         `;
@@ -2596,6 +3092,74 @@
             });
           }
 
+          if (uiState.adminTab === 'storage') {
+            const idbBtn = document.getElementById('idb-force-save-btn');
+            const pickBtn = document.getElementById('drived-pick-folder-btn');
+            const saveNowBtn = document.getElementById('drived-save-now-btn');
+            const loadFolderBtn = document.getElementById('drived-load-folder-btn');
+            const jsonImportInp = document.getElementById('device-json-import-input');
+            const backupJsonBtn = document.getElementById('storage-backup-json-btn');
+            const driveLabelInp = document.getElementById('storage-drived-label');
+            const autoDevChk = document.getElementById('storage-autosync-device');
+            const autoCloudChk = document.getElementById('storage-autosync-cloud');
+            const cloudSaveBtn = document.getElementById('cloud-save-config-btn');
+            const cloudPushBtn = document.getElementById('cloud-push-btn');
+            const cloudPullBtn = document.getElementById('cloud-pull-btn');
+            const cloudGuideBtn = document.getElementById('cloud-script-guide-btn');
+
+            if (idbBtn) idbBtn.addEventListener('click', async () => {
+              await saveToIndexedDb();
+              addSyncLog('IndexedDB', `Sinkronisasi manual selesai (${appState.employees.length} pekerja).`, true);
+              showToast('Database IndexedDB berhasil disinkronkan.', 'success');
+              render();
+            });
+            if (pickBtn) pickBtn.addEventListener('click', () => pickDeviceFolderForDriveD());
+            if (saveNowBtn) saveNowBtn.addEventListener('click', () => saveToDeviceFolder(false));
+            if (loadFolderBtn) loadFolderBtn.addEventListener('click', () => loadFromDeviceFolder());
+            if (backupJsonBtn) backupJsonBtn.addEventListener('click', () => exportJsonBackup());
+            if (jsonImportInp) jsonImportInp.addEventListener('change', (e) => {
+              if (e.target.files && e.target.files[0]) {
+                importJsonBackupFile(e.target.files[0]);
+                e.target.value = '';
+              }
+            });
+            if (driveLabelInp) driveLabelInp.addEventListener('change', (e) => {
+              appState.settings.drivePathLabel = e.target.value.trim();
+              saveState(true);
+            });
+            if (autoDevChk) autoDevChk.addEventListener('change', (e) => {
+              appState.settings.autoSyncDevice = e.target.checked;
+              saveState(true);
+              showToast(e.target.checked ? 'Auto-simpan ke Drive D diaktifkan.' : 'Auto-simpan ke Drive D dimatikan.', 'info');
+            });
+            if (autoCloudChk) autoCloudChk.addEventListener('change', (e) => {
+              appState.settings.autoSyncCloud = e.target.checked;
+              saveState(true);
+              showToast(e.target.checked ? 'Auto-sync Google Cloud diaktifkan.' : 'Auto-sync Google Cloud dimatikan.', 'info');
+            });
+            if (cloudSaveBtn) cloudSaveBtn.addEventListener('click', () => {
+              appState.settings.googleEmail = (document.getElementById('cloud-google-email').value || '').trim();
+              appState.settings.googleScriptUrl = (document.getElementById('cloud-script-url').value || '').trim();
+              saveState(true);
+              addSyncLog('Google Cloud', `Konfigurasi disimpan untuk ${appState.settings.googleEmail || 'Akun Google'}.`, true);
+              showToast('Konfigurasi Google Cloud berhasil disimpan.', 'success');
+              render();
+            });
+            if (cloudPushBtn) cloudPushBtn.addEventListener('click', () => {
+              appState.settings.googleEmail = (document.getElementById('cloud-google-email').value || '').trim();
+              appState.settings.googleScriptUrl = (document.getElementById('cloud-script-url').value || '').trim();
+              saveState(true);
+              pushToGoogleCloud(false);
+            });
+            if (cloudPullBtn) cloudPullBtn.addEventListener('click', () => {
+              appState.settings.googleEmail = (document.getElementById('cloud-google-email').value || '').trim();
+              appState.settings.googleScriptUrl = (document.getElementById('cloud-script-url').value || '').trim();
+              saveState(true);
+              pullFromGoogleCloud();
+            });
+            if (cloudGuideBtn) cloudGuideBtn.addEventListener('click', () => openAppsScriptGuideModal());
+          }
+
           if (uiState.adminTab === 'settings') {
             const sForm = document.getElementById('settings-form');
             const rBtn = document.getElementById('reset-demo-data-btn');
@@ -2646,6 +3210,7 @@
       // Init
       syncFromHash();
       render();
+      hydrateFromIndexedDb();
     })();
   </script>
 </body>
