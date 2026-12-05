@@ -7,6 +7,7 @@
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
   <style>
     :root {
@@ -49,6 +50,8 @@
     @media print {
       body {
         background: #ffffff !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
       }
       #app-shell, #modal-root, #toast-root {
         display: none !important;
@@ -1104,7 +1107,136 @@ function doGet(e) {
         return true;
       }
 
-      function exportEmployeesExcel() {
+      function imageSrcToPngBase64(src, width, height) {
+        return new Promise((resolve) => {
+          const w = width || 72;
+          const h = height || 88;
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            try {
+              const canvas = document.createElement('canvas');
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, w, h);
+              const scale = Math.max(w / img.width, h / img.height);
+              const dw = img.width * scale;
+              const dh = img.height * scale;
+              ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+              resolve(canvas.toDataURL('image/png'));
+            } catch (e) {
+              resolve('');
+            }
+          };
+          img.onerror = () => resolve('');
+          img.src = src;
+        });
+      }
+
+      async function exportEmployeesExcel() {
+        if (!appState.employees.length) {
+          showToast('Tidak ada data pekerja untuk diexport.', 'error');
+          return;
+        }
+        if (typeof ExcelJS !== 'undefined') {
+          try {
+            showToast('Menyiapkan file Excel (.xlsx) beserta foto pekerja...', 'info');
+            const wb = new ExcelJS.Workbook();
+            wb.creator = appState.settings.companyName || 'RefraCrew';
+            const ws = wb.addWorksheet('Database_Karyawan');
+            ws.columns = [
+              { header: 'No', key: 'no', width: 6 },
+              { header: 'Foto Pekerja', key: 'foto', width: 14 },
+              { header: 'ID Pekerja', key: 'id', width: 12 },
+              { header: 'NIK KTP', key: 'nik', width: 20 },
+              { header: 'Nama Lengkap', key: 'name', width: 24 },
+              { header: 'Tempat Lahir', key: 'birthPlace', width: 15 },
+              { header: 'Tanggal Lahir', key: 'birthDate', width: 15 },
+              { header: 'JK', key: 'gender', width: 6 },
+              { header: 'Jabatan', key: 'role', width: 20 },
+              { header: 'No Telepon', key: 'phone', width: 16 },
+              { header: 'Alamat', key: 'address', width: 34 },
+              { header: 'Proyek', key: 'project', width: 28 },
+              { header: 'Tanggal Mulai', key: 'startDate', width: 14 },
+              { header: 'Upah Bulanan', key: 'salary', width: 15 },
+              { header: 'No KPJ/BPJS', key: 'bpjsNumber', width: 18 },
+              { header: 'Status BPJS Jakon', key: 'bpjsStatus', width: 18 },
+              { header: 'Sertifikasi K3', key: 'k3Cert', width: 26 },
+              { header: 'Kontak Darurat', key: 'emergencyContact', width: 22 },
+              { header: 'Username Akun', key: 'username', width: 16 },
+              { header: 'Password Default', key: 'password', width: 15 },
+              { header: 'Link Profil Pekerja', key: 'profileUrl', width: 34 }
+            ];
+
+            const headerRow = ws.getRow(1);
+            headerRow.height = 24;
+            headerRow.eachCell((cell) => {
+              cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+              cell.alignment = { vertical: 'middle', horizontal: 'center' };
+              cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+            });
+
+            for (let i = 0; i < appState.employees.length; i++) {
+              const e = appState.employees[i];
+              const rowIdx = i + 2;
+              const row = ws.addRow({
+                no: i + 1,
+                foto: '',
+                id: e.id,
+                nik: String(e.nik || ''),
+                name: e.name,
+                birthPlace: e.birthPlace,
+                birthDate: e.birthDate,
+                gender: e.gender,
+                role: e.role,
+                phone: e.phone,
+                address: e.address,
+                project: e.project,
+                startDate: e.startDate,
+                salary: Number(e.salary) || 0,
+                bpjsNumber: e.bpjsNumber || '',
+                bpjsStatus: e.bpjsStatus,
+                k3Cert: e.k3Cert || '',
+                emergencyContact: e.emergencyContact || '',
+                username: e.username,
+                password: e.password,
+                profileUrl: getWorkerProfileUrl(e.id)
+              });
+              row.height = 64;
+              row.eachCell((cell) => {
+                cell.alignment = { vertical: 'middle', wrapText: true };
+                cell.border = { top: { style: 'thin', color: { argb: 'FFCBD5E1' } }, left: { style: 'thin', color: { argb: 'FFCBD5E1' } }, bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } }, right: { style: 'thin', color: { argb: 'FFCBD5E1' } } };
+              });
+
+              const pngDataUrl = await imageSrcToPngBase64(getEmployeePhoto(e), 68, 82);
+              if (pngDataUrl) {
+                const imgId = wb.addImage({ base64: pngDataUrl, extension: 'png' });
+                ws.addImage(imgId, {
+                  tl: { col: 1.15, row: rowIdx - 1 + 0.08 },
+                  ext: { width: 58, height: 70 }
+                });
+              }
+            }
+
+            const buffer = await wb.xlsx.writeBuffer();
+            const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Database_Pekerja_Foto_${TODAY_ISO}.xlsx`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast(`Berhasil export ${appState.employees.length} data pekerja + foto ke Excel (.xlsx)`, 'success');
+            return;
+          } catch (err) {
+            // Fallback to SheetJS below
+          }
+        }
         if (!checkXlsxLib()) return;
         const rows = appState.employees.map((e, idx) => ({
           'No': idx + 1,
@@ -1888,7 +2020,7 @@ function doGet(e) {
                   <i data-lucide="user-plus" class="w-4 h-4"></i> Tambah Pekerja
                 </button>
                 <button type="button" id="admin-quick-export-btn" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5">
-                  <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Export Excel (.xlsx)
+                  <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Export Excel + Foto (.xlsx)
                 </button>
                 <label class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 cursor-pointer">
                   <i data-lucide="upload" class="w-4 h-4"></i> Import Excel
@@ -2895,6 +3027,7 @@ function doGet(e) {
               <thead>
                 <tr style="background:#f1f5f9;">
                   <th style="border:1px solid #94a3b8;padding:5px;">No</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">Foto</th>
                   <th style="border:1px solid #94a3b8;padding:5px;">NIK KTP</th>
                   <th style="border:1px solid #94a3b8;padding:5px;">Nama Lengkap</th>
                   <th style="border:1px solid #94a3b8;padding:5px;">Jabatan</th>
@@ -2907,6 +3040,7 @@ function doGet(e) {
                 ${appState.employees.map((e, i) => `
                   <tr>
                     <td style="border:1px solid #94a3b8;padding:5px;text-align:center;">${i + 1}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;text-align:center;"><img src="${getEmployeePhoto(e)}" alt="${escapeHtml(e.name)}" style="width:34px;height:42px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;display:block;margin:0 auto;" /></td>
                     <td style="border:1px solid #94a3b8;padding:5px;font-family:monospace;">${escapeHtml(e.nik)}</td>
                     <td style="border:1px solid #94a3b8;padding:5px;font-weight:600;">${escapeHtml(e.name)}</td>
                     <td style="border:1px solid #94a3b8;padding:5px;">${escapeHtml(e.role)}</td>
@@ -2943,6 +3077,7 @@ function doGet(e) {
               <thead>
                 <tr style="background:#f1f5f9;">
                   <th style="border:1px solid #94a3b8;padding:4px;">No</th>
+                  <th style="border:1px solid #94a3b8;padding:4px;">Foto</th>
                   <th style="border:1px solid #94a3b8;padding:4px;">ID</th>
                   <th style="border:1px solid #94a3b8;padding:4px;">NIK KTP</th>
                   <th style="border:1px solid #94a3b8;padding:4px;">Nama Lengkap</th>
@@ -2957,6 +3092,7 @@ function doGet(e) {
                 ${appState.employees.map((e, i) => `
                   <tr>
                     <td style="border:1px solid #94a3b8;padding:4px;text-align:center;">${i + 1}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px;text-align:center;"><img src="${getEmployeePhoto(e)}" alt="${escapeHtml(e.name)}" style="width:34px;height:42px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;display:block;margin:0 auto;" /></td>
                     <td style="border:1px solid #94a3b8;padding:4px;font-family:monospace;">${escapeHtml(e.id)}</td>
                     <td style="border:1px solid #94a3b8;padding:4px;font-family:monospace;">${escapeHtml(e.nik || '-')}</td>
                     <td style="border:1px solid #94a3b8;padding:4px;font-weight:600;">${escapeHtml(e.name)}</td>
@@ -2994,6 +3130,7 @@ function doGet(e) {
               <thead>
                 <tr style="background:#f1f5f9;">
                   <th style="border:1px solid #94a3b8;padding:5px;">No</th>
+                  <th style="border:1px solid #94a3b8;padding:5px;">Foto</th>
                   <th style="border:1px solid #94a3b8;padding:5px;">ID Pekerja</th>
                   <th style="border:1px solid #94a3b8;padding:5px;">Nama Lengkap</th>
                   <th style="border:1px solid #94a3b8;padding:5px;">Jabatan</th>
@@ -3006,6 +3143,7 @@ function doGet(e) {
                 ${appState.employees.map((e, i) => `
                   <tr>
                     <td style="border:1px solid #94a3b8;padding:5px;text-align:center;">${i + 1}</td>
+                    <td style="border:1px solid #94a3b8;padding:4px;text-align:center;"><img src="${getEmployeePhoto(e)}" alt="${escapeHtml(e.name)}" style="width:34px;height:42px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;display:block;margin:0 auto;" /></td>
                     <td style="border:1px solid #94a3b8;padding:5px;font-family:monospace;">${escapeHtml(e.id)}</td>
                     <td style="border:1px solid #94a3b8;padding:5px;font-weight:600;">${escapeHtml(e.name)}</td>
                     <td style="border:1px solid #94a3b8;padding:5px;">${escapeHtml(e.role)}</td>
