@@ -344,7 +344,8 @@
         attendanceDate: TODAY_ISO,
         selectedCardIds: new Set(appState.employees.map(e => e.id)),
         blangkoType: 'absensi', // absensi | biodata
-        verifyInput: ''
+        verifyInput: '',
+        exportPrintMode: 'with_docs' // 'with_docs' | 'list_only'
       };
 
       const IDB_NAME = 'RefraCrewDB';
@@ -1328,20 +1329,92 @@ function doGet(e) {
         });
       }
 
+      function compressImageFile(file, maxSide, quality) {
+        return new Promise((resolve) => {
+          if (!file) return resolve('');
+          const reader = new FileReader();
+          reader.onload = function (ev) {
+            const img = new Image();
+            img.onload = function () {
+              const canvas = document.createElement('canvas');
+              const limit = maxSide || 640;
+              let w = img.width, h = img.height;
+              if (w > h && w > limit) { h = Math.round(h * limit / w); w = limit; }
+              else if (h > limit) { w = Math.round(w * limit / h); h = limit; }
+              canvas.width = w; canvas.height = h;
+              canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+              resolve(canvas.toDataURL('image/jpeg', quality || 0.78));
+            };
+            img.onerror = () => resolve('');
+            img.src = ev.target.result;
+          };
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+      }
+
+      function openDocPreviewModal(empId) {
+        const emp = appState.employees.find(e => e.id === empId);
+        if (!emp) return;
+        const root = document.getElementById('modal-root');
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4" id="doc-prev-backdrop">
+            <div class="bg-white rounded-2xl max-w-3xl w-full shadow-2xl border border-slate-200 overflow-hidden">
+              <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                  <h3 class="font-bold text-base">Dokumen Pekerja — ${escapeHtml(emp.name)} (${escapeHtml(emp.id)})</h3>
+                  <p class="text-[11px] text-slate-400">Pas Foto, Scan KTP, dan Kartu BPJS</p>
+                </div>
+                <button type="button" id="doc-prev-close" class="text-slate-400 hover:text-white text-lg font-bold">✕</button>
+              </div>
+              <div class="p-6 grid grid-cols-1 md:grid-cols-3 gap-4 max-h-[75vh] overflow-y-auto">
+                <div class="border border-slate-200 rounded-xl p-3 bg-slate-50 text-center">
+                  <div class="text-xs font-bold text-slate-700 mb-2">Pas Foto</div>
+                  <img src="${getEmployeePhoto(emp)}" alt="Pas Foto" class="w-full h-44 object-contain rounded-lg bg-white border border-slate-200" />
+                </div>
+                <div class="border border-slate-200 rounded-xl p-3 bg-slate-50 text-center">
+                  <div class="text-xs font-bold text-slate-700 mb-2">Scan / Foto KTP</div>
+                  ${emp.ktpPhoto
+                    ? `<img src="${emp.ktpPhoto}" alt="KTP" class="w-full h-44 object-contain rounded-lg bg-white border border-slate-200" />`
+                    : '<div class="w-full h-44 rounded-lg bg-white border border-dashed border-slate-300 flex items-center justify-center text-xs text-slate-400">Belum diunggah</div>'}
+                </div>
+                <div class="border border-slate-200 rounded-xl p-3 bg-slate-50 text-center">
+                  <div class="text-xs font-bold text-slate-700 mb-2">Kartu BPJS</div>
+                  ${emp.bpjsPhoto
+                    ? `<img src="${emp.bpjsPhoto}" alt="Kartu BPJS" class="w-full h-44 object-contain rounded-lg bg-white border border-slate-200" />`
+                    : '<div class="w-full h-44 rounded-lg bg-white border border-dashed border-slate-300 flex items-center justify-center text-xs text-slate-400">Belum diunggah</div>'}
+                </div>
+              </div>
+              <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+                <button type="button" id="doc-prev-edit" class="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold">Edit / Upload Dokumen</button>
+                <button type="button" id="doc-prev-ok" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold">Tutup</button>
+              </div>
+            </div>
+          </div>
+        `;
+        document.getElementById('doc-prev-close').addEventListener('click', closeModal);
+        document.getElementById('doc-prev-ok').addEventListener('click', closeModal);
+        document.getElementById('doc-prev-backdrop').addEventListener('click', (e) => { if (e.target.id === 'doc-prev-backdrop') closeModal(); });
+        document.getElementById('doc-prev-edit').addEventListener('click', () => { closeModal(); openEmployeeModal(emp.id); });
+      }
+
       async function exportEmployeesExcel() {
         if (!appState.employees.length) {
           showToast('Tidak ada data pekerja untuk diexport.', 'error');
           return;
         }
-        if (typeof ExcelJS !== 'undefined') {
+        const includeDocs = uiState.exportPrintMode !== 'list_only';
+        if (includeDocs && typeof ExcelJS !== 'undefined') {
           try {
-            showToast('Menyiapkan file Excel (.xlsx) beserta foto pekerja...', 'info');
+            showToast('Menyiapkan file Excel (.xlsx) dengan lampiran Foto, KTP & BPJS...', 'info');
             const wb = new ExcelJS.Workbook();
             wb.creator = appState.settings.companyName || 'RefraCrew';
             const ws = wb.addWorksheet('Database_Karyawan');
             ws.columns = [
               { header: 'No', key: 'no', width: 6 },
               { header: 'Foto Pekerja', key: 'foto', width: 14 },
+              { header: 'Lampiran KTP', key: 'ktpDoc', width: 20 },
+              { header: 'Lampiran Kartu BPJS', key: 'bpjsDoc', width: 20 },
               { header: 'ID Pekerja', key: 'id', width: 12 },
               { header: 'NIK KTP', key: 'nik', width: 20 },
               { header: 'Nama Lengkap', key: 'name', width: 24 },
@@ -1378,6 +1451,8 @@ function doGet(e) {
               const row = ws.addRow({
                 no: i + 1,
                 foto: '',
+                ktpDoc: e.ktpPhoto ? '' : '-',
+                bpjsDoc: e.bpjsPhoto ? '' : '-',
                 id: e.id,
                 nik: String(e.nik || ''),
                 name: e.name,
@@ -1412,6 +1487,26 @@ function doGet(e) {
                   ext: { width: 58, height: 70 }
                 });
               }
+              if (e.ktpPhoto) {
+                const ktpPng = await imageSrcToPngBase64(e.ktpPhoto, 112, 70);
+                if (ktpPng) {
+                  const ktpId = wb.addImage({ base64: ktpPng, extension: 'png' });
+                  ws.addImage(ktpId, {
+                    tl: { col: 2.08, row: rowIdx - 1 + 0.1 },
+                    ext: { width: 110, height: 68 }
+                  });
+                }
+              }
+              if (e.bpjsPhoto) {
+                const bpjsPng = await imageSrcToPngBase64(e.bpjsPhoto, 112, 70);
+                if (bpjsPng) {
+                  const bpjsId = wb.addImage({ base64: bpjsPng, extension: 'png' });
+                  ws.addImage(bpjsId, {
+                    tl: { col: 3.08, row: rowIdx - 1 + 0.1 },
+                    ext: { width: 110, height: 68 }
+                  });
+                }
+              }
             }
 
             const buffer = await wb.xlsx.writeBuffer();
@@ -1419,12 +1514,12 @@ function doGet(e) {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `Database_Pekerja_Foto_${TODAY_ISO}.xlsx`;
+            a.download = `Database_Pekerja_Lampiran_${TODAY_ISO}.xlsx`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
             setTimeout(() => URL.revokeObjectURL(url), 1000);
-            showToast(`Berhasil export ${appState.employees.length} data pekerja + foto ke Excel (.xlsx)`, 'success');
+            showToast(`Berhasil export ${appState.employees.length} pekerja beserta lampiran Foto/KTP/BPJS ke Excel (.xlsx)`, 'success');
             return;
           } catch (err) {
             // Fallback to SheetJS below
@@ -1457,7 +1552,7 @@ function doGet(e) {
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Database_Karyawan');
         XLSX.writeFile(wb, `Database_Pekerja_Refractory_${TODAY_ISO}.xlsx`);
-        showToast(`Berhasil export ${rows.length} data karyawan ke Excel (.xlsx)`, 'success');
+        showToast(`Berhasil export ${rows.length} list pekerja (tanpa lampiran dokumen) ke Excel (.xlsx)`, 'success');
       }
 
       function exportBpjsJakonExcel() {
@@ -2337,11 +2432,18 @@ function doGet(e) {
                   <option value="Belum Terdaftar" ${uiState.bpjsFilter === 'Belum Terdaftar' ? 'selected' : ''}>Belum Terdaftar</option>
                 </select>
               </div>
-              <div class="flex flex-wrap gap-2">
-                <button type="button" id="emp-download-template-btn" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Template .xlsx</button>
+              <div class="flex flex-wrap items-center gap-2">
+                <select id="emp-export-print-mode" title="Filter Mode Cetak & Export" class="rounded-xl border border-orange-300 bg-orange-50/70 text-orange-900 px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500">
+                  <option value="with_docs" ${uiState.exportPrintMode === 'with_docs' ? 'selected' : ''}>Mode: Dengan Lampiran (Foto, KTP, BPJS)</option>
+                  <option value="list_only" ${uiState.exportPrintMode === 'list_only' ? 'selected' : ''}>Mode: Hanya List Pekerja (Tanpa Lampiran)</option>
+                </select>
+                <button type="button" id="emp-export-mode-btn" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5">
+                  <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i> Export Excel
+                </button>
                 <button type="button" id="emp-print-all-btn" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5">
                   <i data-lucide="printer" class="w-3.5 h-3.5"></i> Cetak Database
                 </button>
+                <button type="button" id="emp-download-template-btn" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Template .xlsx</button>
                 <button type="button" id="emp-delete-all-btn" class="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5">
                   <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete All
                 </button>
@@ -2382,6 +2484,10 @@ function doGet(e) {
                       </td>
                       <td class="py-3 px-3">
                         <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${e.bpjsStatus === 'Terdaftar' ? 'bg-emerald-100 text-emerald-700' : e.bpjsStatus === 'Proses Pengajuan' ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'}">${escapeHtml(e.bpjsStatus)}</span>
+                        <div class="mt-1.5 flex flex-wrap gap-1">
+                          <button type="button" data-view-docs="${escapeHtml(e.id)}" class="px-1.5 py-0.5 rounded text-[10px] font-semibold border ${e.ktpPhoto ? 'bg-sky-50 text-sky-700 border-sky-200' : 'bg-slate-50 text-slate-400 border-slate-200'}">${e.ktpPhoto ? '✓ KTP' : 'KTP -'}</button>
+                          <button type="button" data-view-docs="${escapeHtml(e.id)}" class="px-1.5 py-0.5 rounded text-[10px] font-semibold border ${e.bpjsPhoto ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-400 border-slate-200'}">${e.bpjsPhoto ? '✓ BPJS' : 'BPJS -'}</button>
+                        </div>
                       </td>
                       <td class="py-3 px-3 font-mono text-xs text-slate-600">
                         <div>${escapeHtml(e.username)}</div>
@@ -3040,6 +3146,8 @@ function doGet(e) {
         const isEdit = Boolean(empId);
         const emp = isEdit ? appState.employees.find(e => e.id === empId) : null;
         let tempPhotoData = emp ? emp.photo : '';
+        let tempKtpData = emp ? (emp.ktpPhoto || '') : '';
+        let tempBpjsData = emp ? (emp.bpjsPhoto || '') : '';
 
         const root = document.getElementById('modal-root');
         root.innerHTML = `
@@ -3065,6 +3173,41 @@ function doGet(e) {
                         <input type="file" id="emp-photo-input" accept="image/*" class="hidden" />
                       </label>
                       <button type="button" id="emp-photo-clear" class="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold">Gunakan Inisial</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Upload KTP & Kartu BPJS -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                    <div id="emp-ktp-preview-box" class="w-20 h-14 rounded-lg border border-slate-300 bg-white overflow-hidden flex items-center justify-center shrink-0 text-[10px] text-slate-400 text-center">
+                      ${tempKtpData ? `<img src="${tempKtpData}" alt="KTP" class="w-full h-full object-cover" />` : 'Belum ada KTP'}
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-bold text-slate-800">Upload KTP</div>
+                      <div class="mt-1.5 flex flex-wrap gap-1.5">
+                        <label class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer">
+                          Pilih KTP
+                          <input type="file" id="emp-ktp-input" accept="image/*" class="hidden" />
+                        </label>
+                        <button type="button" id="emp-ktp-clear" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[11px] font-semibold">Hapus</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                    <div id="emp-bpjs-preview-box" class="w-20 h-14 rounded-lg border border-slate-300 bg-white overflow-hidden flex items-center justify-center shrink-0 text-[10px] text-slate-400 text-center">
+                      ${tempBpjsData ? `<img src="${tempBpjsData}" alt="Kartu BPJS" class="w-full h-full object-cover" />` : 'Belum ada BPJS'}
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-bold text-slate-800">Upload Kartu BPJS</div>
+                      <div class="mt-1.5 flex flex-wrap gap-1.5">
+                        <label class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer">
+                          Pilih BPJS
+                          <input type="file" id="emp-bpjs-input" accept="image/*" class="hidden" />
+                        </label>
+                        <button type="button" id="emp-bpjs-clear" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[11px] font-semibold">Hapus</button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -3179,6 +3322,34 @@ function doGet(e) {
           document.getElementById('emp-photo-preview').src = getAvatarSvg(nm);
         });
 
+        document.getElementById('emp-ktp-input').addEventListener('change', async (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const compressed = await compressImageFile(file, 720, 0.8);
+          if (compressed) {
+            tempKtpData = compressed;
+            document.getElementById('emp-ktp-preview-box').innerHTML = `<img src="${compressed}" alt="KTP" class="w-full h-full object-cover" />`;
+          }
+        });
+        document.getElementById('emp-ktp-clear').addEventListener('click', () => {
+          tempKtpData = '';
+          document.getElementById('emp-ktp-preview-box').innerHTML = 'Belum ada KTP';
+        });
+
+        document.getElementById('emp-bpjs-input').addEventListener('change', async (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const compressed = await compressImageFile(file, 720, 0.8);
+          if (compressed) {
+            tempBpjsData = compressed;
+            document.getElementById('emp-bpjs-preview-box').innerHTML = `<img src="${compressed}" alt="Kartu BPJS" class="w-full h-full object-cover" />`;
+          }
+        });
+        document.getElementById('emp-bpjs-clear').addEventListener('click', () => {
+          tempBpjsData = '';
+          document.getElementById('emp-bpjs-preview-box').innerHTML = 'Belum ada BPJS';
+        });
+
         document.getElementById('emp-form').addEventListener('submit', (e) => {
           e.preventDefault();
           const name = document.getElementById('f-name').value.trim();
@@ -3198,7 +3369,9 @@ function doGet(e) {
             bpjsNumber: document.getElementById('f-bpjs-num').value.trim(),
             k3Cert: document.getElementById('f-k3').value.trim(),
             emergencyContact: document.getElementById('f-emergency').value.trim(),
-            photo: tempPhotoData
+            photo: tempPhotoData,
+            ktpPhoto: tempKtpData,
+            bpjsPhoto: tempBpjsData
           };
 
           if (isEdit) {
@@ -3310,12 +3483,14 @@ function doGet(e) {
           showToast('Tidak ada data pekerja untuk dicetak.', 'error');
           return;
         }
+        const includeDocs = uiState.exportPrintMode !== 'list_only';
+        const docsWithUploads = includeDocs ? appState.employees.filter(e => e.ktpPhoto || e.bpjsPhoto) : [];
         const html = `
           <div style="font-family:Inter,Arial,sans-serif;color:#0f172a;">
             <div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;display:flex;justify-content:space-between;">
               <div>
                 <div style="font-size:16px;font-weight:800;">${escapeHtml(appState.settings.companyName)}</div>
-                <div style="font-size:12px;font-weight:600;">DATABASE PEKERJA REFRACTORY (${appState.employees.length} PERSONIL)</div>
+                <div style="font-size:12px;font-weight:600;">DATABASE PEKERJA REFRACTORY (${appState.employees.length} PERSONIL) — ${includeDocs ? 'DENGAN LAMPIRAN DOKUMEN' : 'HANYA LIST PEKERJA'}</div>
               </div>
               <div style="text-align:right;font-size:11px;">
                 <div>Proyek: <strong>${escapeHtml(appState.settings.projectName)}</strong></div>
@@ -3326,7 +3501,7 @@ function doGet(e) {
               <thead>
                 <tr style="background:#f1f5f9;">
                   <th style="border:1px solid #94a3b8;padding:4px;">No</th>
-                  <th style="border:1px solid #94a3b8;padding:4px;">Foto</th>
+                  ${includeDocs ? '<th style="border:1px solid #94a3b8;padding:4px;">Foto</th>' : ''}
                   <th style="border:1px solid #94a3b8;padding:4px;">ID</th>
                   <th style="border:1px solid #94a3b8;padding:4px;">NIK KTP</th>
                   <th style="border:1px solid #94a3b8;padding:4px;">Nama Lengkap</th>
@@ -3341,7 +3516,7 @@ function doGet(e) {
                 ${appState.employees.map((e, i) => `
                   <tr>
                     <td style="border:1px solid #94a3b8;padding:4px;text-align:center;">${i + 1}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px;text-align:center;"><img src="${getEmployeePhoto(e)}" alt="${escapeHtml(e.name)}" style="width:34px;height:42px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;display:block;margin:0 auto;" /></td>
+                    ${includeDocs ? `<td style="border:1px solid #94a3b8;padding:3px;text-align:center;"><img src="${getEmployeePhoto(e)}" alt="${escapeHtml(e.name)}" style="width:34px;height:42px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;display:block;margin:0 auto;" /></td>` : ''}
                     <td style="border:1px solid #94a3b8;padding:4px;font-family:monospace;">${escapeHtml(e.id)}</td>
                     <td style="border:1px solid #94a3b8;padding:4px;font-family:monospace;">${escapeHtml(e.nik || '-')}</td>
                     <td style="border:1px solid #94a3b8;padding:4px;font-weight:600;">${escapeHtml(e.name)}</td>
@@ -3354,6 +3529,26 @@ function doGet(e) {
                 `).join('')}
               </tbody>
             </table>
+            ${docsWithUploads.length ? `
+              <div style="margin-top:18px;page-break-before:always;">
+                <div style="font-size:13px;font-weight:800;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:10px;">LAMPIRAN DOKUMEN PEKERJA (KTP &amp; KARTU BPJS)</div>
+                ${docsWithUploads.map(e => `
+                  <div class="no-break" style="border:1px solid #cbd5e1;border-radius:8px;padding:10px;margin-bottom:10px;">
+                    <div style="font-size:11px;font-weight:700;margin-bottom:6px;">${escapeHtml(e.name)} (${escapeHtml(e.id)}) — ${escapeHtml(e.role)} | NIK: ${escapeHtml(e.nik || '-')}</div>
+                    <div style="display:flex;gap:12px;align-items:flex-start;">
+                      <div style="flex:1;">
+                        <div style="font-size:9px;color:#475569;margin-bottom:3px;font-weight:600;">Lampiran KTP</div>
+                        ${e.ktpPhoto ? `<img src="${e.ktpPhoto}" alt="KTP" style="max-width:100%;max-height:140px;object-fit:contain;border:1px solid #cbd5e1;border-radius:4px;" />` : '<div style="font-size:9px;color:#94a3b8;">Belum diunggah</div>'}
+                      </div>
+                      <div style="flex:1;">
+                        <div style="font-size:9px;color:#475569;margin-bottom:3px;font-weight:600;">Lampiran Kartu BPJS</div>
+                        ${e.bpjsPhoto ? `<img src="${e.bpjsPhoto}" alt="BPJS" style="max-width:100%;max-height:140px;object-fit:contain;border:1px solid #cbd5e1;border-radius:4px;" />` : '<div style="font-size:9px;color:#94a3b8;">Belum diunggah</div>'}
+                      </div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
           </div>
         `;
         triggerPrintHtml(html);
@@ -3602,10 +3797,22 @@ function doGet(e) {
             const rSel = document.getElementById('emp-role-filter');
             const bSel = document.getElementById('emp-bpjs-filter');
             const tplBtn = document.getElementById('emp-download-template-btn');
+            const modeSel = document.getElementById('emp-export-print-mode');
+            const expModeBtn = document.getElementById('emp-export-mode-btn');
             const prEmpBtn = document.getElementById('emp-print-all-btn');
             const delAllEmpBtn = document.getElementById('emp-delete-all-btn');
+            if (modeSel) modeSel.addEventListener('change', (e) => {
+              uiState.exportPrintMode = e.target.value;
+              showToast(uiState.exportPrintMode === 'with_docs'
+                ? 'Mode aktif: Cetak & Export dengan Lampiran Dokumen (Foto, KTP, BPJS).'
+                : 'Mode aktif: Cetak & Export Hanya List Pekerja (Tanpa Lampiran).', 'info');
+            });
+            if (expModeBtn) expModeBtn.addEventListener('click', exportEmployeesExcel);
             if (prEmpBtn) prEmpBtn.addEventListener('click', printEmployeesList);
             if (delAllEmpBtn) delAllEmpBtn.addEventListener('click', confirmDeleteAllWorkers);
+            document.querySelectorAll('[data-view-docs]').forEach(btn => {
+              btn.addEventListener('click', () => openDocPreviewModal(btn.getAttribute('data-view-docs')));
+            });
             if (sInp) sInp.addEventListener('input', (e) => {
               uiState.searchQuery = e.target.value;
               render();
