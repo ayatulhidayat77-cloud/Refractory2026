@@ -2233,7 +2233,12 @@ function doGet(e) {
         document.body.removeChild(ta);
       }
 
+      let activeModalCleanup = null;
       function closeModal() {
+        if (typeof activeModalCleanup === 'function') {
+          try { activeModalCleanup(); } catch (e) {}
+          activeModalCleanup = null;
+        }
         const root = document.getElementById('modal-root');
         if (root) root.innerHTML = '';
       }
@@ -2522,6 +2527,157 @@ function doGet(e) {
         document.getElementById('doc-prev-ok').addEventListener('click', closeModal);
         document.getElementById('doc-prev-backdrop').addEventListener('click', (e) => { if (e.target.id === 'doc-prev-backdrop') closeModal(); });
         document.getElementById('doc-prev-edit').addEventListener('click', () => { closeModal(); openEmployeeModal(emp.id); });
+      }
+
+      async function readImageFromClipboardApi() {
+        if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+          try {
+            const items = await navigator.clipboard.read();
+            for (const item of items) {
+              const imgType = item.types.find(t => t.startsWith('image/'));
+              if (imgType) {
+                const blob = await item.getType(imgType);
+                return await readFileAsOriginalDataUrl(blob);
+              }
+            }
+            showToast('Clipboard belum berisi gambar. Ambil screenshot (Win+Shift+S) lalu coba lagi atau tekan Ctrl+V.', 'info');
+            return '';
+          } catch (err) {
+            showToast('Tekan Ctrl+V langsung di keyboard untuk menempel gambar screenshot dari Clipboard.', 'info');
+            return '';
+          }
+        }
+        showToast('Tekan Ctrl+V langsung di keyboard untuk menempel gambar screenshot dari Clipboard.', 'info');
+        return '';
+      }
+
+      async function captureScreenToDataUrl() {
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+          showToast('Fitur Screenshot layar otomatis tidak tersedia di browser ini. Gunakan Win+Shift+S lalu tekan Ctrl+V.', 'info');
+          return '';
+        }
+        let stream = null;
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: { cursor: 'never' }, audio: false });
+          const video = document.createElement('video');
+          video.srcObject = stream;
+          video.muted = true;
+          await video.play();
+          await new Promise(r => setTimeout(r, 220));
+          const canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth || 1280;
+          canvas.height = video.videoHeight || 720;
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+          stream.getTracks().forEach(t => t.stop());
+          return canvas.toDataURL('image/png');
+        } catch (err) {
+          if (stream) stream.getTracks().forEach(t => t.stop());
+          if (err && err.name !== 'AbortError' && err.name !== 'NotAllowedError') {
+            showToast('Gagal mengambil screenshot layar. Gunakan Win+Shift+S lalu tekan Ctrl+V.', 'info');
+          }
+          return '';
+        }
+      }
+
+      function openCameraCaptureOverlay(title, defaultFacingMode, onCaptured) {
+        const existing = document.getElementById('camera-capture-overlay');
+        if (existing) existing.remove();
+        let currentFacing = defaultFacingMode || 'environment';
+        let activeStream = null;
+
+        const overlay = document.createElement('div');
+        overlay.id = 'camera-capture-overlay';
+        overlay.className = 'fixed inset-0 z-[60] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4';
+        overlay.innerHTML = `
+          <div class="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200">
+            <div class="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div class="font-bold text-sm">Kamera Perangkat — ${escapeHtml(title)}</div>
+              <button type="button" id="cam-close-btn" class="text-slate-400 hover:text-white font-bold text-base">✕</button>
+            </div>
+            <div class="p-4 bg-slate-950 relative">
+              <video id="cam-live-video" autoplay playsinline muted class="w-full max-h-[55vh] rounded-xl bg-black object-contain mx-auto"></video>
+              <div id="cam-error-box" class="hidden text-center py-8 px-4 text-xs text-slate-300">
+                <p>Kamera live tidak dapat diakses di browser/pratinjau ini.</p>
+                <label class="mt-3 inline-block px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-semibold cursor-pointer">
+                  Buka Kamera Bawaan Perangkat
+                  <input type="file" id="cam-fallback-input" accept="image/*" capture="${escapeHtml(currentFacing)}" class="hidden" />
+                </label>
+              </div>
+            </div>
+            <div class="p-4 bg-white flex flex-wrap items-center justify-between gap-2 border-t border-slate-200">
+              <button type="button" id="cam-switch-btn" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Ganti Kamera</button>
+              <div class="flex gap-2">
+                <button type="button" id="cam-cancel-btn" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Batal</button>
+                <button type="button" id="cam-snap-btn" class="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold">Ambil Foto</button>
+              </div>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+
+        const stopStream = () => {
+          if (activeStream) {
+            activeStream.getTracks().forEach(t => t.stop());
+            activeStream = null;
+          }
+        };
+        const closeCam = () => {
+          stopStream();
+          overlay.remove();
+        };
+
+        const startCamera = async () => {
+          stopStream();
+          const videoEl = overlay.querySelector('#cam-live-video');
+          const errBox = overlay.querySelector('#cam-error-box');
+          if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+            videoEl.classList.add('hidden');
+            errBox.classList.remove('hidden');
+            return;
+          }
+          try {
+            activeStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: currentFacing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+              audio: false
+            });
+            videoEl.srcObject = activeStream;
+            videoEl.classList.remove('hidden');
+            errBox.classList.add('hidden');
+          } catch (e) {
+            videoEl.classList.add('hidden');
+            errBox.classList.remove('hidden');
+          }
+        };
+
+        overlay.querySelector('#cam-close-btn').addEventListener('click', closeCam);
+        overlay.querySelector('#cam-cancel-btn').addEventListener('click', closeCam);
+        overlay.querySelector('#cam-switch-btn').addEventListener('click', () => {
+          currentFacing = currentFacing === 'environment' ? 'user' : 'environment';
+          startCamera();
+        });
+        overlay.querySelector('#cam-snap-btn').addEventListener('click', () => {
+          const videoEl = overlay.querySelector('#cam-live-video');
+          if (!activeStream || !videoEl.videoWidth) {
+            showToast('Kamera belum siap. Gunakan tombol kamera bawaan atau pilih file.', 'error');
+            return;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = videoEl.videoWidth;
+          canvas.height = videoEl.videoHeight;
+          canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+          closeCam();
+          onCaptured(dataUrl);
+        });
+        overlay.querySelector('#cam-fallback-input').addEventListener('change', async (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const dataUrl = await readFileAsOriginalDataUrl(file);
+          closeCam();
+          if (dataUrl) onCaptured(dataUrl);
+        });
+
+        startCamera();
       }
 
       async function exportEmployeesExcel() {
@@ -4294,51 +4450,65 @@ function doGet(e) {
               </div>
 
               <form id="emp-form" class="p-6 space-y-4 max-h-[78vh] overflow-y-auto">
-                <div class="flex items-center gap-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <img id="emp-photo-preview" src="${emp ? getEmployeePhoto(emp) : getAvatarSvg('Baru')}" alt="Preview Foto" class="w-16 h-20 rounded-xl object-cover border border-slate-300 bg-white shrink-0" />
-                  <div class="flex-1">
-                    <div class="text-xs font-bold text-slate-800">Pas Foto Pekerja (Untuk ID Card &amp; Profil)</div>
-                    <p class="text-[11px] text-slate-500 mt-0.5">Unggah foto dari galeri/komputer (resolusi asli dipertahankan & otomatis menyesuaikan ukuran tabel).</p>
-                    <div class="mt-2 flex flex-wrap gap-2">
-                      <label class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer">
-                        Pilih Foto
+                <div class="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <span><strong>Tips Cepat:</strong> Klik kotak <em>Pas Foto / KTP / BPJS</em> lalu tekan <strong>Ctrl+V</strong> untuk langsung menempel Screenshot PC dari Clipboard!</span>
+                  <span id="paste-target-badge" class="px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-950 font-bold">Target Ctrl+V: Pas Foto</span>
+                </div>
+
+                <div id="slot-card-photo" data-paste-slot="photo" class="flex items-center gap-4 p-3.5 rounded-xl bg-slate-50 border-2 border-orange-400 cursor-pointer transition">
+                  <img id="emp-photo-preview" src="${emp ? getEmployeePhoto(emp) : getAvatarSvg('Baru')}" alt="Preview Foto" class="w-16 h-20 rounded-xl object-contain border border-slate-300 bg-white shrink-0" />
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs font-bold text-slate-800">Pas Foto Pekerja (ID Card &amp; Profil)</div>
+                    <p class="text-[11px] text-slate-500 mt-0.5">File, Kamera Perangkat, Screenshot PC, atau Tempel Clipboard (resolusi asli).</p>
+                    <div class="mt-2 flex flex-wrap gap-1.5">
+                      <label class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer">
+                        File
                         <input type="file" id="emp-photo-input" accept="image/*" class="hidden" />
                       </label>
-                      <button type="button" id="emp-photo-clear" class="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold">Gunakan Inisial</button>
+                      <button type="button" id="emp-photo-cam" class="px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-semibold">Kamera</button>
+                      <button type="button" id="emp-photo-screen" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold">Screenshot</button>
+                      <button type="button" id="emp-photo-paste" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold">Clipboard</button>
+                      <button type="button" id="emp-photo-clear" class="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[11px] font-semibold">Inisial</button>
                     </div>
                   </div>
                 </div>
 
                 <!-- Upload KTP & Kartu BPJS -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                  <div id="slot-card-ktp" data-paste-slot="ktp" class="p-3 rounded-xl bg-slate-50 border-2 border-slate-200 hover:border-sky-300 cursor-pointer transition flex items-center gap-3">
                     <div id="emp-ktp-preview-box" class="w-20 h-14 rounded-lg border border-slate-300 bg-white overflow-hidden flex items-center justify-center shrink-0 text-[10px] text-slate-400 text-center">
-                      ${tempKtpData ? `<img src="${tempKtpData}" alt="KTP" class="w-full h-full object-cover" />` : 'Belum ada KTP'}
+                      ${tempKtpData ? `<img src="${tempKtpData}" alt="KTP" class="max-w-full max-h-full object-contain" />` : 'Belum ada KTP'}
                     </div>
                     <div class="min-w-0 flex-1">
                       <div class="text-xs font-bold text-slate-800">Upload KTP</div>
-                      <div class="mt-1.5 flex flex-wrap gap-1.5">
-                        <label class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer">
-                          Pilih KTP
+                      <div class="mt-1.5 flex flex-wrap gap-1">
+                        <label class="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold cursor-pointer">
+                          File
                           <input type="file" id="emp-ktp-input" accept="image/*" class="hidden" />
                         </label>
-                        <button type="button" id="emp-ktp-clear" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[11px] font-semibold">Hapus</button>
+                        <button type="button" id="emp-ktp-cam" class="px-2 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[10px] font-semibold">Kamera</button>
+                        <button type="button" id="emp-ktp-screen" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-semibold">Screen</button>
+                        <button type="button" id="emp-ktp-paste" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-semibold">Paste</button>
+                        <button type="button" id="emp-ktp-clear" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-semibold">✕</button>
                       </div>
                     </div>
                   </div>
 
-                  <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
+                  <div id="slot-card-bpjs" data-paste-slot="bpjs" class="p-3 rounded-xl bg-slate-50 border-2 border-slate-200 hover:border-emerald-300 cursor-pointer transition flex items-center gap-3">
                     <div id="emp-bpjs-preview-box" class="w-20 h-14 rounded-lg border border-slate-300 bg-white overflow-hidden flex items-center justify-center shrink-0 text-[10px] text-slate-400 text-center">
-                      ${tempBpjsData ? `<img src="${tempBpjsData}" alt="Kartu BPJS" class="w-full h-full object-cover" />` : 'Belum ada BPJS'}
+                      ${tempBpjsData ? `<img src="${tempBpjsData}" alt="Kartu BPJS" class="max-w-full max-h-full object-contain" />` : 'Belum ada BPJS'}
                     </div>
                     <div class="min-w-0 flex-1">
                       <div class="text-xs font-bold text-slate-800">Upload Kartu BPJS</div>
-                      <div class="mt-1.5 flex flex-wrap gap-1.5">
-                        <label class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer">
-                          Pilih BPJS
+                      <div class="mt-1.5 flex flex-wrap gap-1">
+                        <label class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold cursor-pointer">
+                          File
                           <input type="file" id="emp-bpjs-input" accept="image/*" class="hidden" />
                         </label>
-                        <button type="button" id="emp-bpjs-clear" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[11px] font-semibold">Hapus</button>
+                        <button type="button" id="emp-bpjs-cam" class="px-2 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[10px] font-semibold">Kamera</button>
+                        <button type="button" id="emp-bpjs-screen" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-semibold">Screen</button>
+                        <button type="button" id="emp-bpjs-paste" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-semibold">Paste</button>
+                        <button type="button" id="emp-bpjs-clear" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-semibold">✕</button>
                       </div>
                     </div>
                   </div>
@@ -4469,6 +4639,71 @@ function doGet(e) {
           tempBpjsData = '';
           document.getElementById('emp-bpjs-preview-box').innerHTML = 'Belum ada BPJS';
         });
+
+        let activePasteSlot = 'photo';
+        const setSlotImage = (slot, dataUrl) => {
+          if (!dataUrl) return;
+          if (slot === 'photo') {
+            tempPhotoData = dataUrl;
+            document.getElementById('emp-photo-preview').src = dataUrl;
+            showToast('Pas Foto berhasil dimasukkan.', 'success');
+          } else if (slot === 'ktp') {
+            tempKtpData = dataUrl;
+            document.getElementById('emp-ktp-preview-box').innerHTML = `<img src="${dataUrl}" alt="KTP" class="max-w-full max-h-full object-contain" />`;
+            showToast('Foto KTP berhasil dimasukkan.', 'success');
+          } else if (slot === 'bpjs') {
+            tempBpjsData = dataUrl;
+            document.getElementById('emp-bpjs-preview-box').innerHTML = `<img src="${dataUrl}" alt="Kartu BPJS" class="max-w-full max-h-full object-contain" />`;
+            showToast('Foto Kartu BPJS berhasil dimasukkan.', 'success');
+          }
+        };
+
+        const highlightPasteSlot = (slot) => {
+          activePasteSlot = slot;
+          const labels = { photo: 'Pas Foto', ktp: 'Upload KTP', bpjs: 'Kartu BPJS' };
+          const badge = document.getElementById('paste-target-badge');
+          if (badge) badge.textContent = 'Target Ctrl+V: ' + labels[slot];
+          ['photo', 'ktp', 'bpjs'].forEach(k => {
+            const card = document.getElementById('slot-card-' + k);
+            if (!card) return;
+            card.classList.toggle('border-orange-400', k === slot);
+            card.classList.toggle('border-slate-200', k !== slot);
+          });
+        };
+
+        ['photo', 'ktp', 'bpjs'].forEach(slot => {
+          const card = document.getElementById('slot-card-' + slot);
+          if (card) card.addEventListener('click', () => highlightPasteSlot(slot));
+        });
+
+        document.getElementById('emp-photo-cam').addEventListener('click', () => openCameraCaptureOverlay('Pas Foto Pekerja', 'user', (d) => setSlotImage('photo', d)));
+        document.getElementById('emp-ktp-cam').addEventListener('click', () => openCameraCaptureOverlay('Scan / Foto KTP', 'environment', (d) => setSlotImage('ktp', d)));
+        document.getElementById('emp-bpjs-cam').addEventListener('click', () => openCameraCaptureOverlay('Kartu BPJS', 'environment', (d) => setSlotImage('bpjs', d)));
+
+        document.getElementById('emp-photo-screen').addEventListener('click', async () => { const d = await captureScreenToDataUrl(); if (d) setSlotImage('photo', d); });
+        document.getElementById('emp-ktp-screen').addEventListener('click', async () => { const d = await captureScreenToDataUrl(); if (d) setSlotImage('ktp', d); });
+        document.getElementById('emp-bpjs-screen').addEventListener('click', async () => { const d = await captureScreenToDataUrl(); if (d) setSlotImage('bpjs', d); });
+
+        document.getElementById('emp-photo-paste').addEventListener('click', async () => { highlightPasteSlot('photo'); const d = await readImageFromClipboardApi(); if (d) setSlotImage('photo', d); });
+        document.getElementById('emp-ktp-paste').addEventListener('click', async () => { highlightPasteSlot('ktp'); const d = await readImageFromClipboardApi(); if (d) setSlotImage('ktp', d); });
+        document.getElementById('emp-bpjs-paste').addEventListener('click', async () => { highlightPasteSlot('bpjs'); const d = await readImageFromClipboardApi(); if (d) setSlotImage('bpjs', d); });
+
+        const onModalPaste = async (ev) => {
+          const items = ev.clipboardData && ev.clipboardData.items ? ev.clipboardData.items : [];
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].type && items[i].type.startsWith('image/')) {
+              const file = items[i].getAsFile();
+              if (file) {
+                ev.preventDefault();
+                const dataUrl = await readFileAsOriginalDataUrl(file);
+                setSlotImage(activePasteSlot, dataUrl);
+                return;
+              }
+            }
+          }
+        };
+        window.addEventListener('paste', onModalPaste);
+        activeModalCleanup = () => { window.removeEventListener('paste', onModalPaste); };
 
         document.getElementById('emp-form').addEventListener('submit', (e) => {
           e.preventDefault();
