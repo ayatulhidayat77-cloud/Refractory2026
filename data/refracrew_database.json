@@ -1,7 +1,7 @@
 {
   "app": "RefraCrew",
   "version": 1,
-  "exportedAt": "2026-12-05T11:34:49.872Z",
+  "exportedAt": "2026-12-05T11:40:42.575Z",
   "settings": {
     "companyName": "PT Refractorindo Graha Dinamika",
     "companyShort": "RGD",
@@ -251,10 +251,10 @@
     },
     {
       "id": "REF-011",
-      "nik": "",
-      "name": "Nana",
-      "birthPlace": "Karawang",
-      "birthDate": "1995-01-01",
+      "nik": "3214040311840002",
+      "name": "Abdul Hanan",
+      "birthPlace": "Purwakarta",
+      "birthDate": "1984-11-03",
       "gender": "L",
       "role": "Helper Refractory",
       "phone": "-",
@@ -268,7 +268,9 @@
       "emergencyContact": "-",
       "photo": "",
       "username": "nana.011",
-      "password": "ref011"
+      "password": "ref011",
+      "ktpPhoto": "",
+      "bpjsPhoto": ""
     },
     {
       "id": "REF-012",
