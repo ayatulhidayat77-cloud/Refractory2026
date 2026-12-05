@@ -1,7 +1,7 @@
 {
   "app": "RefraCrew",
   "version": 1,
-  "exportedAt": "2026-12-05T06:09:37.744Z",
+  "exportedAt": "2026-12-05T06:11:48.056Z",
   "settings": {
     "companyName": "PT Refractorindo Graha Dinamika",
     "companyShort": "RGD",
@@ -18,7 +18,7 @@
     "autoSyncCloud": true,
     "githubRepo": "https://github.com/ayatulhidayat77-cloud/Refractory2026",
     "githubBranch": "main",
-    "githubFilePath": "data/refracrew_database.json",
+    "githubFilePath": "refracrew_database.json",
     "autoSyncGithub": true,
     "autoPullGithubOnLoad": true
   },
