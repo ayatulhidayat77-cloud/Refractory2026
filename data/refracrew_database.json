@@ -1,7 +1,7 @@
 {
   "app": "RefraCrew",
   "version": 1,
-  "exportedAt": "2026-12-12T15:54:13.311Z",
+  "exportedAt": "2026-12-16T10:17:41.966Z",
   "settings": {
     "companyName": "PT Refractorindo Graha Dinamika",
     "companyShort": "RGD",
@@ -33,7 +33,7 @@
       "role": "Leader",
       "phone": "085215388697",
       "address": "Kp. Kebon Kolot |Cibogohilir| Plered |Purwakarta",
-      "project": "Shutdown Kiln #2 - Plant Cikarang",
+      "project": "Shutdown Kiln #2 - Plant Babelan",
       "startDate": "2026-12-15",
       "salary": 1400000,
       "bpjsNumber": "",
