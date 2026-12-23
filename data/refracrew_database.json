@@ -1,11 +1,11 @@
 {
   "app": "RefraCrew",
   "version": 1,
-  "exportedAt": "2026-12-18T06:27:00.148Z",
+  "exportedAt": "2026-12-23T08:09:16.347Z",
   "settings": {
     "companyName": "PT Refractorindo Graha Dinamika",
     "companyShort": "RGD",
-    "companyAddress": "Karawang / Purwakarta, Jawa Barat",
+    "companyAddress": "BOGOR, Jawa Barat",
     "projectName": "Shutdown Kiln #2 & Overhaul Boiler",
     "projectLocation": "Kawasan Industri Karawang & Cikampek, Jawa Barat",
     "nppBpjs": "NPP-JK-2026-08421",
@@ -82,7 +82,7 @@
       "role": "Leader",
       "phone": "087879673490",
       "address": "Kp. Babakan Jati, RT 015/007, Ds. Cibogohilir, Kec. Plered, Kab. Purwakarta",
-      "project": "Shutdown Kiln #2 - Plant Babelan",
+      "project": "Shutdown Kiln #2 - OH Sintang",
       "startDate": "2026-12-15",
       "salary": 1400000,
       "bpjsNumber": "",
