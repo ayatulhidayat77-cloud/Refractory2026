@@ -1,7 +1,7 @@
 {
   "app": "RefraCrew",
   "version": 1,
-  "exportedAt": "2026-12-23T08:09:16.347Z",
+  "exportedAt": "2026-12-23T08:10:01.911Z",
   "settings": {
     "companyName": "PT Refractorindo Graha Dinamika",
     "companyShort": "RGD",
@@ -178,7 +178,7 @@
       "role": "Admin",
       "phone": "085759205123",
       "address": "Kp, Gandaria Rt 17/08 Des Nagrak Kec Darangdan Purwakarta",
-      "project": "Shutdown Kiln #2 - Plant Babelan",
+      "project": "Shutdown Kiln #2 - OH Sintang",
       "startDate": "2026-12-15",
       "salary": 1200000,
       "bpjsNumber": "",
@@ -1234,7 +1234,7 @@
       "role": "Safetyman",
       "phone": "085169332792",
       "address": "Kp. Kebon Kolot |Cibogohilir| Plered |Purwakarta",
-      "project": "Shutdown Kiln #2 - Plant Babelan",
+      "project": "Shutdown Kiln #2 - OH Sintang",
       "startDate": "2026-12-15",
       "salary": 1300000,
       "bpjsNumber": "",
